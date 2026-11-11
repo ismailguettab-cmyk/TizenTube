@@ -4,3 +4,6 @@ node_modules/
 dist/
 .sign
 package-lock.json
+build/
+standalone/service/utils/userScriptContent.js
+standalone/service/transpiled/

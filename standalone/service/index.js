@@ -11,6 +11,10 @@ const startServer = require('./utils/cobaltProxyServer.js');
 const URL = require('url');
 const path = require('path');
 const injector = require('./utils/injector.js');
+// Userscript built from ../../mods at package time (tools/build.mjs), so the TV runs the
+// patched code shipped in the wgt instead of whatever is on jsDelivr.
+const localUserScript = require('./utils/userScriptContent.js');
+const LOCAL_USERSCRIPT_URL = `http://localhost:${PORT}/tizentube/userScript.js`;
 
 app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -26,6 +30,12 @@ app.get('/tizentube/getState', (req, res) => {
     injector.canConnectToDaemon().then(r => {
         res.json(r);
     });
+});
+
+app.get('/tizentube/userScript.js', (req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(localUserScript);
 });
 
 app.get('/tizentube/debugger', (req, res) => {
@@ -140,7 +150,7 @@ app.all('*', (req, res) => {
                 return response.text().then((text) => {
                     if (req.url.indexOf('/tv') === 0 && req.url.indexOf('/tv_config') === -1) {
                         // Insert the userscript for TizenTube
-                        text += `<script src="https://cdn.jsdelivr.net/npm/@foxreis/tizentube/dist/userScript.js?ver=${Date.now()}"></script>`;
+                        text += `<script src="${LOCAL_USERSCRIPT_URL}"></script>`;
                     }
 
                     const proxyPrefix = `http://localhost:${PORT}/cors-bypass/`;

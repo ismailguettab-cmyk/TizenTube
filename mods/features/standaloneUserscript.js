@@ -51,10 +51,12 @@ export default function () {
                         credentials: input.credentials,
                     };
 
-                    if (input.body && !input.bodyUsed) {
-                        const requestClone = input.clone();
+                    // Chromium on Tizen 3-5.5 has no Request.prototype.body, so input.body is
+                    // always undefined there and the POST body (e.g. /youtubei/v1/player) was dropped.
+                    // Read it whenever the request has not been consumed. See reisxd/TizenTube#666.
+                    if (!input.bodyUsed) {
                         return input.clone().arrayBuffer().then(function (buffer) {
-                            modifiedOptions.body = buffer;
+                            if (buffer.byteLength) modifiedOptions.body = buffer;
 
                             return originalFetch(targetUrl, modifiedOptions);
                         });
