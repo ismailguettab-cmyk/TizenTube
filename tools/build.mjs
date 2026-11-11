@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TIZEN = 'C:\\tizen-studio\\tools\\ide\\bin\\tizen.bat';
-const PROFILE = 'Chambre';
+// PROFILE=<profil> TV=<ip:port> to target another TV (each TV needs a profile carrying its DUID).
+const PROFILE = process.env.PROFILE || 'Chambre';
 const TV = process.env.TV || '192.168.1.130:26101';
 const APP_ID = 'xvvl3S1TT1.TizenTubeStandalone';
 

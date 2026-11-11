@@ -90,9 +90,23 @@
                 useInjectorOrProxy();
             },
             function (e) {
-                alert("Launch Service failed: " + e.message);
+                // On Tizen 6 the service can take longer to start than launchAppControl waits
+                // for ("UnknownError") while still coming up fine: wait for it before giving up.
+                waitForService(Date.now(), e);
             }
         );
+
+        function waitForService(start, launchError) {
+            fetch('http://localhost:8100/tizentube/getState')
+                .then(function () { useInjectorOrProxy(); })
+                .catch(function () {
+                    if (Date.now() - start > 30000) {
+                        alert("Launch Service failed: " + launchError.message);
+                        return;
+                    }
+                    setTimeout(function () { waitForService(start, launchError); }, 500);
+                });
+        }
     </script>
 </head>
 

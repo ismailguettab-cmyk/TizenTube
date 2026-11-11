@@ -313,6 +313,8 @@ JSON.parse = function () {
         )
       })
     }
+
+    if (configRead('enableHqThumbnails')) hqifyDeep(r);
   } catch (e) {
     console.error('An error occured while processing the JSON:', e);
   }
@@ -449,21 +451,53 @@ function hqify(items) {
       if (!item?.tileRenderer?.onSelectCommand?.watchEndpoint?.videoId && !item?.lockupViewModel?.contentId) continue;
       if (!item?.tileRenderer?.header?.tileHeaderRenderer?.thumbnail?.thumbnails?.[0]?.url && !item?.lockupViewModel?.contentImage?.thumbnailViewModel?.image?.sources?.[0]?.url) continue;
       const videoID = item.tileRenderer ? item.tileRenderer.onSelectCommand.watchEndpoint.videoId : item.lockupViewModel.contentId;
-      const queryArgs = item.tileRenderer ? item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails[0].url.split('?')[1] : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources[0].url.split('?')[1];
-      item.tileRenderer ? item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = [
+      // The standalone service serves the largest thumbnail that exists
+      // (maxresdefault 1280x720, then hq720, sddefault, hqdefault).
+      const sources = [
         {
-          url: `https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`,
-          width: 640,
-          height: 480
-        }
-      ] : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources = [
-        {
-          url: `https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`,
-          width: 640,
-          height: 480
+          url: `http://localhost:8100/tizentube/thumb/${videoID}`,
+          width: 1280,
+          height: 720
         }
       ];
+      item.tileRenderer
+        ? item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = sources
+        : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources = sources;
     }
+  }
+}
+
+// Video thumbnails in any layout (home grid, search, subscriptions, playlists...). Shorts
+// (oar*.jpg), live (_live) and storyboard frames don't match and are left alone.
+const YT_THUMB = /^(?:https?:)?\/\/i\d?\.ytimg\.com\/vi(?:_webp)?\/([\w-]{11})\/(?:default|mqdefault|hqdefault|sddefault|hq720|maxresdefault)\.(?:jpg|webp)/;
+
+function hqThumbnailList(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  let id = null;
+  for (const thumb of list) {
+    const match = typeof thumb?.url === 'string' && YT_THUMB.exec(thumb.url);
+    if (!match || (id && match[1] !== id)) return null;
+    id = match[1];
+  }
+  return [{ url: `http://localhost:8100/tizentube/thumb/${id}`, width: 1280, height: 720 }];
+}
+
+function hqifyDeep(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 60) return;
+  if (Array.isArray(node)) {
+    for (const child of node) hqifyDeep(child, depth + 1);
+    return;
+  }
+  for (const key in node) {
+    const value = node[key];
+    if ((key === 'thumbnails' || key === 'sources') && Array.isArray(value)) {
+      const hq = hqThumbnailList(value);
+      if (hq) {
+        node[key] = hq;
+        continue;
+      }
+    }
+    if (value && typeof value === 'object') hqifyDeep(value, depth + 1);
   }
 }
 

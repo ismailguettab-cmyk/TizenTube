@@ -11,6 +11,7 @@ const startServer = require('./utils/cobaltProxyServer.js');
 const URL = require('url');
 const path = require('path');
 const injector = require('./utils/injector.js');
+const headerStripAgent = require('./utils/headerStripAgent.js');
 // Userscript built from ../../mods at package time (tools/build.mjs), so the TV runs the
 // patched code shipped in the wgt instead of whatever is on jsDelivr.
 const localUserScript = require('./utils/userScriptContent.js');
@@ -28,7 +29,7 @@ app.use((req, res, next) => {
 
 app.get('/tizentube/getState', (req, res) => {
     injector.canConnectToDaemon().then(r => {
-        res.json(r);
+        res.json(Object.assign({ node: process.version, maxHeaderSize: require('http').maxHeaderSize }, r));
     });
 });
 
@@ -36,6 +37,30 @@ app.get('/tizentube/userScript.js', (req, res) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.send(localUserScript);
+});
+
+// Largest available thumbnail for a video: maxresdefault does not exist for every video,
+// so try the sizes from biggest to smallest and stream the first one found.
+const THUMB_SIZES = ['maxresdefault', 'hq720', 'sddefault', 'hqdefault'];
+app.get('/tizentube/thumb/:id', (req, res) => {
+    const id = req.params.id;
+    if (!/^[\w-]{11}$/.test(id)) return res.status(400).end();
+
+    const tryNext = (i) => {
+        if (i >= THUMB_SIZES.length) return res.status(404).end();
+        fetch(`https://i.ytimg.com/vi/${id}/${THUMB_SIZES[i]}.jpg`, { agent: headerStripAgent, headers: { connection: 'close' } })
+            .then((response) => {
+                if (!response.ok) {
+                    response.body.resume();
+                    return tryNext(i + 1);
+                }
+                res.setHeader('Content-Type', 'image/jpeg');
+                res.setHeader('Cache-Control', 'public, max-age=86400');
+                response.body.pipe(res);
+            })
+            .catch(() => tryNext(i + 1));
+    };
+    tryNext(0);
 });
 
 app.get('/tizentube/debugger', (req, res) => {
@@ -89,11 +114,14 @@ app.all('*', (req, res) => {
     }
 
     headers['accept-encoding'] = 'gzip, deflate';
+    // One response per socket so headerStripAgent can filter its header block.
+    headers['connection'] = 'close';
 
     const hasBody = ['POST', 'PUT', 'PATCH'].indexOf(req.method) !== -1;
     const fetchOptions = {
         method: req.method,
         headers: headers,
+        agent: targetUrl.indexOf('https:') === 0 ? headerStripAgent : undefined,
         body: hasBody ? req : undefined,
         redirect: 'manual'
     };
@@ -199,7 +227,7 @@ app.all('*', (req, res) => {
             console.error(`Proxy Error for [${targetUrl}]: ${error}`);
             console.error(error.stack)
             if (!res.headersSent) {
-                res.status(500).send('Proxy Connection Broken');
+                res.status(500).send(`Proxy Connection Broken: ${error && (error.code || '')} ${error && error.message}`);
             }
         });
 });

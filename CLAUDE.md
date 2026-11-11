@@ -1,0 +1,79 @@
+# TizenTube — notre fork (notes de travail)
+
+Fork de `reisxd/TizenTube` (importé au commit upstream `f99945a`, GPL-3.0), adapté à nos 2 TV Samsung.
+**On installe toujours NOTRE build depuis ce dépôt, jamais une release téléchargée.**
+Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
+
+## Les TV
+
+| | Chambre | Salon |
+|---|---|---|
+| IP sdb | `192.168.1.130:26101` | `192.168.1.13:26101` |
+| Modèle | ? | QE75QN85AATXXC (2021) |
+| Tizen | 5.5 | 6.0 (armv7) |
+| Node du service | ancien (pas de limite d'en-têtes gênante) | **v12.4.0, en-têtes HTTP limités à 8 Ko** |
+| DUID | ? (dans le cert Chambre) | `H3CEPZPTYL65K` |
+| Profil de signature | `Chambre` (distributeur Public) | `Salon` (distributeur **Partner**) |
+
+- PC hôte : `192.168.1.29` → c'est l'IP à mettre dans *Developer mode* (Apps → 1 2 3 4 5) sur chaque TV, puis redémarrage long de la TV.
+- Trouver une TV en mode dev : scanner le port 26101 du /24 (une seule TV a répondu, en .13).
+- Si `sdb connect` dit `failed` ou `offline` : IP hôte pas réglée/TV pas redémarrée, ou relancer `sdb kill-server`.
+
+## Outils (Windows)
+
+- sdb : `C:\tizen-studio\tools\sdb.exe` · CLI : `C:\tizen-studio\tools\ide\bin\tizen.bat`
+- Certificate Manager seul (pas besoin de Tizen Studio) : `C:\tizen-studio\tools\certificate-manager\certificate-manager.exe`
+- Profils : `C:\tizen-studio-data\profile\profiles.xml` · certificats : `C:\Users\ismai\SamsungCertificate\<Profil>\`
+- Les 2 profils partagent le **même certificat auteur** (`SamsungCertificate\Chambre\author.p12`) ; seul le distributeur change (il contient le DUID de la TV).
+- Vérifier un distributeur : `SamsungCertificate\<Profil>\device-profile.xml` (`GrantedPrivilege`, `TestDevice`).
+
+## Build + installation
+
+```bash
+node tools/build.mjs --install                                      # Chambre (défaut)
+PROFILE=Salon TV=192.168.1.13:26101 node tools/build.mjs --install  # Salon
+```
+
+`tools/build.mjs` : rollup de `mods/` → `dist/userScript.js`, embarqué comme chaîne dans
+`standalone/service/utils/userScriptContent.js` (généré, gitignoré) ; rollup de `service/` ; babel+ncc
+de `standalone/service` ; config.xml sans les flags Cobalt (variante « Old ») ; signature ; `tizen install` + `tizen run`.
+App id : `xvvl3S1TT1.TizenTubeStandalone`, service : `xvvl3S1TT1.StandaloneService`.
+
+## Architecture en 30 s
+
+- `standalone/index.html` : page de lancement de l'app ; lance le service (`launchAppControl`), attend qu'il réponde, puis va sur `http://localhost:8100/tv`.
+- `standalone/service/index.js` : serveur express (Node du TV, `127.0.0.1:8100`) = proxy vers `www.youtube.com` + `/cors-bypass/<url>` ; injecte `/tizentube/userScript.js` dans `/tv`.
+  Routes à nous : `/tizentube/getState` (renvoie aussi `node` et `maxHeaderSize`), `/tizentube/userScript.js`, `/tizentube/thumb/:id`.
+- `mods/` : l'userscript (adblock, réglages, etc.). Le gros hook est `JSON.parse` dans `mods/features/adblock.js`.
+
+## Déboguer depuis le PC (le service n'écoute qu'en localhost)
+
+```bash
+sdb -s 192.168.1.13:26101 forward tcp:18100 tcp:8100
+curl http://127.0.0.1:18100/tizentube/getState     # le service tourne ? quelle version de Node ?
+curl http://127.0.0.1:18100/tv                     # en cas d'erreur 500, le message donne la vraie cause
+tizen.bat run -p xvvl3S1TT1.StandaloneService -s <TV>   # lancer le service à la main
+```
+
+`sdb shell 0 debug ...` et `sdb dlog` bloquent sur ces TV : ne pas les utiliser.
+Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192 script.js`.
+
+## Corrections faites (et pourquoi)
+
+1. **Lecture connectée cassée sur Tizen 5.5** (commit 407d5ae) : Chromium 69 n'a pas `Request.prototype.body`, donc les POST `/youtubei/v1/player` partaient vides → 400. Correctif dans `mods/features/standaloneUserscript.js` (reisxd/TizenTube#666).
+2. **Userscript local** : le service sert le build de `mods/` au lieu de jsDelivr (service + `utils/injector.js`).
+3. **« Launch Service failed: UnknownError » sur le Salon** — 2 causes :
+   - certificat distributeur **Public** → refait en **Partner** (Certificate Manager, privilège Partner, DUID saisi à la main dans « Add individual » si la liste est vide ; les champs mot de passe grisés sont normaux) ;
+   - le service met **6 à 9 s** à démarrer (Node 12 + userscript de 700 Ko) et `launchAppControl` abandonne avant. `index.html` interroge maintenant `getState` toutes les 500 ms pendant 30 s avant d'afficher l'erreur.
+   - Piège : après une install, si on lance le service à la main, l'app « marche » et masque le problème. Toujours tester après un **redémarrage de la TV**.
+4. **Écran noir sur le Salon** = `HPE_HEADER_OVERFLOW` : YouTube envoie ~11 Ko d'en-têtes sur `/tv` (dont `connection-allowlist-report-only` de 7,4 Ko). Node 12.4 limite à 8 Ko et ignore l'option `maxHeaderSize` par requête.
+   → `standalone/service/utils/headerStripAgent.js` : agent HTTPS qui retire les en-têtes inutiles (rapports, origin-trial, CSP, permissions-policy…) du flux TLS **avant** le parseur de Node. Seul le 1er bloc d'en-têtes de chaque socket est filtré, d'où `Connection: close` forcé dans le proxy. Les cookies sont conservés.
+   Si un jour YouTube ajoute un autre gros en-tête : l'ajouter à `DROPPED` dans ce fichier.
+5. **Miniatures pixellisées** : `enableHqThumbnails` passé à `true` par défaut (`mods/config.js`). `hqifyDeep()` (adblock.js) parcourt toute réponse JSON et remplace chaque liste de miniatures `i.ytimg.com/vi/<id>/(default|mq|hq|sd|hq720|maxres)` par `http://localhost:8100/tizentube/thumb/<id>`. Le service sert la plus grande image existante : `maxresdefault` → `hq720` → `sddefault` → `hqdefault`. Shorts (`oar*`), directs (`_live`) et avatars ne sont pas touchés.
+   Si une TV garde des miniatures floues : le réglage « miniatures HD » a pu être enregistré à `false` dans son localStorage → le réactiver dans les paramètres de TizenTube.
+
+## À faire / pistes
+
+- La TV de la **chambre** tourne encore sur l'ancien build (sans les points 3 à 5) : la réinstaller avec `node tools/build.mjs --install` (elle doit être allumée, en mode dev, IP hôte 192.168.1.29).
+- Variante Cobalt (recommandée par upstream pour Tizen ≥ 6) jamais essayée : la variante « Old » marche sur le Salon.
+- Les certificats Samsung expirent (celui du Salon : 11/11/2027) → à refaire avant.
