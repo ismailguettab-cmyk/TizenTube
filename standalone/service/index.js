@@ -77,6 +77,91 @@ app.get('/tizentube/debugger', (req, res) => {
     }, 50);
 });
 
+// --- Proxy -------------------------------------------------------------------------------
+// Raw http(s).request instead of node-fetch so that the proxy controls the whole stream.
+// The player froze with an endless spinner because a video request through the proxy could
+// hang forever: no timeout on googlevideo, an upstream reset mid-body left the browser's
+// response open (pipe() does not propagate errors), and requests the player gave up on kept
+// downloading in the background. Now:
+//   - a stalled upstream (no byte for VIDEO_IDLE_MS) is aborted;
+//   - any upstream failure destroys the browser's response, so the player sees a network
+//     error and retries immediately instead of waiting;
+//   - when the browser cancels a request, the upstream request is cancelled too;
+//   - googlevideo redirects stay inside the proxy.
+const http = require('http');
+const https = require('https');
+const zlib = require('zlib');
+
+const PROXY_PREFIX = `http://localhost:${PORT}/cors-bypass/`;
+const VIDEO_IDLE_MS = 15000;
+const DEFAULT_IDLE_MS = 120000;
+const SKIP_HEADERS = ['content-encoding', 'content-length', 'transfer-encoding', 'content-security-policy', 'alt-svc', 'connection', 'keep-alive'];
+
+const stats = { started: Date.now(), requests: 0, active: 0, upstreamErrors: 0, timeouts: 0, clientAborts: 0, redirects: 0, lastErrors: [] };
+function noteError(kind, url, err) {
+    stats.lastErrors.unshift(new Date().toISOString() + ' ' + kind + ' ' + url.slice(0, 120) + ' ' + ((err && (err.code || err.message)) || ''));
+    if (stats.lastErrors.length > 30) stats.lastErrors.length = 30;
+}
+app.get('/tizentube/stats', (req, res) => res.json(stats));
+
+function isTextual(contentType) {
+    return contentType.indexOf('text/html') !== -1 ||
+        contentType.indexOf('application/json') !== -1 ||
+        contentType.indexOf('javascript') !== -1 ||
+        contentType.indexOf('text/css') !== -1;
+}
+
+function decompress(buffer, encoding, cb) {
+    encoding = (encoding || '').toLowerCase();
+    if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.gunzip(buffer, cb);
+    if (encoding === 'deflate') {
+        // "deflate" is zlib-wrapped in theory, raw in practice for some servers.
+        return (buffer[0] & 0x0f) === 0x08 ? zlib.inflate(buffer, cb) : zlib.inflateRaw(buffer, cb);
+    }
+    if (encoding === 'br' && zlib.brotliDecompress) return zlib.brotliDecompress(buffer, cb);
+    cb(null, buffer);
+}
+
+function rewriteText(text, req) {
+    if (req.url.indexOf('/tv') === 0 && req.url.indexOf('/tv_config') === -1) {
+        // Insert the userscript for TizenTube
+        text += `<script src="${LOCAL_USERSCRIPT_URL}"></script>`;
+    }
+
+    const proxyPrefix = PROXY_PREFIX;
+
+    // Rewrite rules for replacing URLs so CORS and presumably YT is happy.
+    text = text.replace(/https:\/\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `${proxyPrefix}https://$1.googlevideo.com`);
+    text = text.replace(/https:\\\/\\\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `http:\\\/\\\/localhost:${PORT}\\\/cors-bypass\\\/https:\\\/\\\/$1.googlevideo.com`);
+    text = text.replace(/"\/\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `"${proxyPrefix}https://$1.googlevideo.com`);
+
+    text = text.replace(/https:\/\/www\.gstatic\.com/g, `${proxyPrefix}https://www.gstatic.com`);
+    text = text.replace(/http:\/\/www\.gstatic\.com/g, `${proxyPrefix}https://www.gstatic.com`);
+    text = text.replace(/"\/\/www\.gstatic\.com/g, `"${proxyPrefix}https://www.gstatic.com`);
+    text = text.replace(/\(\/\/www\.gstatic\.com/g, `(${proxyPrefix}https://www.gstatic.com`);
+
+    text = text.replace(/https:\/\/yt3\.ggpht\.com/g, `${proxyPrefix}https://yt3.ggpht.com`);
+
+    text = text.replace(/https:\/\/clients1\.google\.com/g, `${proxyPrefix}https://clients1.google.com`);
+    text = text.replace(/http:\/\/clients1\.google\.com/g, `${proxyPrefix}https://clients1.google.com`);
+    text = text.replace(/"\/\/clients1\.google\.com/g, `"${proxyPrefix}https://clients1.google.com`);
+
+    text = text.replace('Set(["www.youtube.com","accounts.google.com"]);', 'Set(["www.youtube.com", "accounts.google.com", "localhost"]);');
+    text = text.replace(/:document\.location\.toString\(\)/g, ':document.location.toString().replace("http://localhost:${PORT}", "https://www.youtube.com")');
+    text = text.replace(/euri:[^,]+,/g, 'euri:document.location.toString().replace("http://localhost:${PORT}", "https://www.youtube.com"),')
+    text = text.replace(/https:\/\/s\.youtube\.com/g, `${proxyPrefix}https://s.youtube.com`);
+    text = text.replace(/redirector.googlevideo.com/g, `${proxyPrefix}https://redirector.googlevideo.com`);
+    text = text.replace(/this.scheme="https"/, 'this.scheme="http"');
+    text = text.replace(/https\:\/\/jnn-pa.googleapis.com/g, `${proxyPrefix}https://jnn-pa.googleapis.com`);
+    text = text.replace(/https:\/\/yt3\.googleusercontent\.com/g, `${proxyPrefix}https://yt3.googleusercontent.com`);
+    text = text.replace(/"\/\/yt3\.googleusercontent\.com/g, `"${proxyPrefix}https://yt3.googleusercontent.com`);
+
+    // In order to fix history not working
+    text = text.replace(/=window\.location\.href;/, '=window.location.href.replace("http://localhost:${PORT}", "https://www.youtube.com");')
+    text = text.replace(/=document\.location\.href/, '=document.location.href.replace("http://localhost:${PORT}", "https://www.youtube.com")')
+    return text;
+}
+
 app.all('*', (req, res) => {
     const isCorsBypass = req.path.indexOf('/cors-bypass/') === 0;
 
@@ -88,6 +173,16 @@ app.all('*', (req, res) => {
         targetUrl = `https://www.youtube.com${req.url}`;
     }
 
+    let parsedUrl;
+    try {
+        parsedUrl = URL.parse(targetUrl);
+    } catch (e) {
+        parsedUrl = null;
+    }
+    if (!parsedUrl || !parsedUrl.hostname) return res.status(400).send('Bad proxy URL');
+    const isVideo = /googlevideo\.com$/.test(parsedUrl.hostname);
+    const isHttps = parsedUrl.protocol !== 'http:';
+
     const headers = {};
     for (const key in req.headers) {
         if (Object.prototype.hasOwnProperty.call(req.headers, key)) {
@@ -97,142 +192,150 @@ app.all('*', (req, res) => {
                     .replace(/__LocalHost-/g, '__Host-');
                 continue;
             }
-            headers[key] = req.headers[key]
+            headers[key] = req.headers[key];
         }
     }
-
-    try {
-        const parsedUrl = URL.parse(targetUrl);
-        headers['host'] = parsedUrl.host;
-    } catch (e) {
-        headers['host'] = isCorsBypass ? 'www.youtube.com' : 'www.youtube.com';
-    }
-
+    headers['host'] = parsedUrl.host;
     headers['origin'] = 'https://www.youtube.com';
     if (headers['referer']) {
         headers['referer'] = 'https://www.youtube.com/tv';
     }
-
     headers['accept-encoding'] = 'gzip, deflate';
     // One response per socket so headerStripAgent can filter its header block.
     headers['connection'] = 'close';
+    delete headers['keep-alive'];
 
-    const hasBody = ['POST', 'PUT', 'PATCH'].indexOf(req.method) !== -1;
-    const fetchOptions = {
-        method: req.method,
-        headers: headers,
-        agent: targetUrl.indexOf('https:') === 0 ? headerStripAgent : undefined,
-        body: hasBody ? req : undefined,
-        redirect: 'manual'
+    stats.requests++;
+    stats.active++;
+    let done = false;
+    let upReq = null;
+    const finish = () => {
+        if (done) return false;
+        done = true;
+        stats.active--;
+        return true;
+    };
+    const fail = (kind, err) => {
+        if (!finish()) return;
+        if (kind === 'timeout') stats.timeouts++;
+        else stats.upstreamErrors++;
+        noteError(kind, targetUrl, err);
+        console.error('Proxy ' + kind + ' for [' + targetUrl + ']: ' + (err && (err.code || err.message)));
+        if (upReq) upReq.abort();
+        if (!res.headersSent) {
+            res.status(kind === 'timeout' ? 504 : 502).send('Proxy Connection Broken: ' + (err && (err.code || '')) + ' ' + (err && err.message));
+        } else {
+            // Headers already sent: cut the connection so the player gets a network error
+            // and retries, instead of waiting forever for the rest of the body.
+            res.destroy();
+        }
     };
 
-    fetch(targetUrl, fetchOptions)
-        .then((response) => {
-            if (req.method === 'OPTIONS') {
-                res.status(200);
-            } else {
-                res.status(response.status);
+    // Browser cancelled the request (seek, quality change, player retry): stop upstream too.
+    res.on('close', () => {
+        if (!finish()) return;
+        stats.clientAborts++;
+        if (upReq) upReq.abort();
+    });
+    res.on('finish', finish);
+
+    upReq = (isHttps ? https : http).request({
+        protocol: isHttps ? 'https:' : 'http:',
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (isHttps ? 443 : 80),
+        path: parsedUrl.path,
+        method: req.method,
+        headers: headers,
+        agent: isHttps ? headerStripAgent : undefined,
+        maxHeaderSize: 5 * 1024 * 1024
+    });
+
+    // Idle timeout on the upstream socket: connect, waiting for headers and body stalls.
+    upReq.setTimeout(isVideo ? VIDEO_IDLE_MS : DEFAULT_IDLE_MS, () => fail('timeout', new Error('upstream idle timeout')));
+    upReq.on('error', (err) => fail('error', err));
+
+    upReq.on('response', (upRes) => {
+        if (done) return upRes.resume();
+        upRes.on('aborted', () => fail('error', new Error('upstream aborted')));
+        upRes.on('error', (err) => fail('error', err));
+
+        res.status(req.method === 'OPTIONS' ? 200 : upRes.statusCode);
+
+        const contentType = upRes.headers['content-type'] || '';
+        const rewrite = isTextual(contentType);
+
+        for (const key in upRes.headers) {
+            if (!Object.prototype.hasOwnProperty.call(upRes.headers, key)) continue;
+            const lowerKey = key.toLowerCase();
+            if (isCorsBypass && lowerKey === 'access-control-allow-origin') continue;
+            // Binary bodies are streamed untouched: keep their length/encoding.
+            if (!rewrite && (lowerKey === 'content-length' || lowerKey === 'content-encoding')) {
+                res.setHeader(key, upRes.headers[key]);
+                continue;
             }
+            if (SKIP_HEADERS.indexOf(lowerKey) !== -1) continue;
 
-            const headerKeys = response.headers.raw();
-            for (const key in headerKeys) {
-                if (Object.prototype.hasOwnProperty.call(headerKeys, key)) {
-                    const lowerKey = key.toLowerCase();
-                    const skipHeaders = ['content-encoding', 'content-length', 'transfer-encoding', 'content-security-policy', 'alt-svc'];
-                    if (isCorsBypass) skipHeaders.push('access-control-allow-origin');
-
-                    if (skipHeaders.indexOf(lowerKey) !== -1) continue;
-
-                    const value = response.headers.get(key);
-                    if (lowerKey === 'set-cookie') {
-                        const rawCookies = headerKeys[key];
-                        if (Array.isArray(rawCookies)) {
-                            const modifiedCookies = rawCookies.map(cookieStr => {
-                                return cookieStr
-                                    .replace(/^__Secure-/i, '__LocalSecure-')
-                                    .replace(/^__Host-/i, '__LocalHost-')
-                                    .replace(/Domain=[^;]+/i, 'Domain=localhost')
-                                    .replace(/;\s*Secure/i, '')
-                                    .replace(/;\s*SameSite=None/i, '')
-                                    .replace(/;\s*;/g, ';')
-                                    .replace(/;\s*$/, '');
-                            });
-                            res.setHeader('Set-Cookie', modifiedCookies);
-                            continue;
-                        }
-                    }
-
-                    res.setHeader(key, value);
-                }
-            }
-
-            res.setHeader('Access-Control-Allow-Origin', '*');
-
-            const contentType = response.headers.get('content-type') || '';
-
-            if (contentType.indexOf('text/html') !== -1 ||
-                contentType.indexOf('application/json') !== -1 ||
-                contentType.indexOf('javascript') !== -1 ||
-                contentType.indexOf('text/css') !== -1) {
-
-                return response.text().then((text) => {
-                    if (req.url.indexOf('/tv') === 0 && req.url.indexOf('/tv_config') === -1) {
-                        // Insert the userscript for TizenTube
-                        text += `<script src="${LOCAL_USERSCRIPT_URL}"></script>`;
-                    }
-
-                    const proxyPrefix = `http://localhost:${PORT}/cors-bypass/`;
-
-                    // Rewrite rules for replacing URLs so CORS and presumably YT is happy.
-                    text = text.replace(/https:\/\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `${proxyPrefix}https://$1.googlevideo.com`);
-                    text = text.replace(/https:\\\/\\\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `http:\\\/\\\/localhost:${PORT}\\\/cors-bypass\\\/https:\\\/\\\/$1.googlevideo.com`);
-                    text = text.replace(/"\/\/([a-zA-Z0-9-.]+)\.googlevideo\.com/g, `"${proxyPrefix}https://$1.googlevideo.com`);
-
-                    text = text.replace(/https:\/\/www\.gstatic\.com/g, `${proxyPrefix}https://www.gstatic.com`);
-                    text = text.replace(/http:\/\/www\.gstatic\.com/g, `${proxyPrefix}https://www.gstatic.com`);
-                    text = text.replace(/"\/\/www\.gstatic\.com/g, `"${proxyPrefix}https://www.gstatic.com`);
-                    text = text.replace(/\(\/\/www\.gstatic\.com/g, `(${proxyPrefix}https://www.gstatic.com`);
-
-                    text = text.replace(/https:\/\/yt3\.ggpht\.com/g, `${proxyPrefix}https://yt3.ggpht.com`);
-
-                    text = text.replace(/https:\/\/clients1\.google\.com/g, `${proxyPrefix}https://clients1.google.com`);
-                    text = text.replace(/http:\/\/clients1\.google\.com/g, `${proxyPrefix}https://clients1.google.com`);
-                    text = text.replace(/"\/\/clients1\.google\.com/g, `"${proxyPrefix}https://clients1.google.com`);
-
-                    text = text.replace('Set(["www.youtube.com","accounts.google.com"]);', 'Set(["www.youtube.com", "accounts.google.com", "localhost"]);');
-                    text = text.replace(/:document\.location\.toString\(\)/g, ':document.location.toString().replace("http://localhost:${PORT}", "https://www.youtube.com")');
-                    text = text.replace(/euri:[^,]+,/g, 'euri:document.location.toString().replace("http://localhost:${PORT}", "https://www.youtube.com"),')
-                    text = text.replace(/https:\/\/s\.youtube\.com/g, `${proxyPrefix}https://s.youtube.com`);
-                    text = text.replace(/redirector.googlevideo.com/g, `${proxyPrefix}https://redirector.googlevideo.com`);
-                    text = text.replace(/this.scheme="https"/, 'this.scheme="http"');
-                    text = text.replace(/https\:\/\/jnn-pa.googleapis.com/g, `${proxyPrefix}https://jnn-pa.googleapis.com`);
-                    text = text.replace(/https:\/\/yt3\.googleusercontent\.com/g, `${proxyPrefix}https://yt3.googleusercontent.com`);
-                    text = text.replace(/"\/\/yt3\.googleusercontent\.com/g, `"${proxyPrefix}https://yt3.googleusercontent.com`);
-
-                    // In order to fix history not working
-                    text = text.replace(/=window\.location\.href;/, '=window.location.href.replace("http://localhost:${PORT}", "https://www.youtube.com");')
-                    text = text.replace(/=document\.location\.href/, '=document.location.href.replace("http://localhost:${PORT}", "https://www.youtube.com")')
-
-                    res.send(text);
+            let value = upRes.headers[key];
+            if (lowerKey === 'set-cookie') {
+                const rawCookies = Array.isArray(value) ? value : [value];
+                value = rawCookies.map(cookieStr => {
+                    return cookieStr
+                        .replace(/^__Secure-/i, '__LocalSecure-')
+                        .replace(/^__Host-/i, '__LocalHost-')
+                        .replace(/Domain=[^;]+/i, 'Domain=localhost')
+                        .replace(/;\s*Secure/i, '')
+                        .replace(/;\s*SameSite=None/i, '')
+                        .replace(/;\s*;/g, ';')
+                        .replace(/;\s*$/, '');
                 });
-            } else {
-                if (response.body) {
-                    response.body.pipe(res);
-                } else {
-                    res.end();
+            } else if (lowerKey === 'location' && /^https?:\/\/[^/]*googlevideo\.com\//.test(value)) {
+                // Keep video redirects inside the proxy (a direct googlevideo URL fails CORS).
+                stats.redirects++;
+                value = PROXY_PREFIX + value;
+            }
+            res.setHeader(key, value);
+        }
+
+        res.setHeader('Access-Control-Allow-Origin', '*');
+
+        if (!rewrite) {
+            // Not pipe(): it would leave res open on upstream errors; those go through fail().
+            upRes.on('data', (chunk) => {
+                if (done) return;
+                if (!res.write(chunk)) {
+                    upRes.pause();
+                    res.once('drain', () => upRes.resume());
                 }
-            }
-        })
-        .catch((error) => {
-            console.error(`Proxy Error for [${targetUrl}]: ${error}`);
-            console.error(error.stack)
-            if (!res.headersSent) {
-                res.status(500).send(`Proxy Connection Broken: ${error && (error.code || '')} ${error && error.message}`);
-            }
+            });
+            upRes.on('end', () => { if (!done) res.end(); });
+            return;
+        }
+
+        const chunks = [];
+        upRes.on('data', (chunk) => chunks.push(chunk));
+        upRes.on('end', () => {
+            if (done) return;
+            decompress(Buffer.concat(chunks), upRes.headers['content-encoding'], (err, body) => {
+                if (done) return;
+                if (err) return fail('error', err);
+                res.send(rewriteText(body.toString('utf8'), req));
+            });
         });
+    });
+
+    const hasBody = ['POST', 'PUT', 'PATCH'].indexOf(req.method) !== -1;
+    if (hasBody) {
+        req.pipe(upReq);
+    } else {
+        upReq.end();
+    }
 });
 
-app.listen(PORT, '127.0.0.1');
+const server = app.listen(PORT, '127.0.0.1');
+// Node 12 kills sockets idle for 2 min and closes keep-alive sockets after 5 s, which races
+// with the browser reusing them. Timeouts are handled per upstream request above.
+server.timeout = 0;
+server.keepAliveTimeout = 5 * 60 * 1000;
 
 
 if (cobaltSetup()) {

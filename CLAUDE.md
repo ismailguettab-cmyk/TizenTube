@@ -9,9 +9,9 @@ Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
 | | Chambre | Salon |
 |---|---|---|
 | IP sdb | `192.168.1.130:26101` | `192.168.1.13:26101` |
-| Modèle | ? | QE75QN85AATXXC (2021) |
+| Modèle | UE55TU7025KXXC | QE75QN85AATXXC (2021) |
 | Tizen | 5.5 | 6.0 (armv7) |
-| Node du service | ancien (pas de limite d'en-têtes gênante) | **v12.4.0, en-têtes HTTP limités à 8 Ko** |
+| Node du service | v16.5.0 (en-têtes limités à 16 Ko) | **v12.4.0, en-têtes HTTP limités à 8 Ko** |
 | DUID | ? (dans le cert Chambre) | `H3CEPZPTYL65K` |
 | Profil de signature | `Chambre` (distributeur Public) | `Salon` (distributeur **Partner**) |
 
@@ -43,7 +43,8 @@ App id : `xvvl3S1TT1.TizenTubeStandalone`, service : `xvvl3S1TT1.StandaloneServi
 
 - `standalone/index.html` : page de lancement de l'app ; lance le service (`launchAppControl`), attend qu'il réponde, puis va sur `http://localhost:8100/tv`.
 - `standalone/service/index.js` : serveur express (Node du TV, `127.0.0.1:8100`) = proxy vers `www.youtube.com` + `/cors-bypass/<url>` ; injecte `/tizentube/userScript.js` dans `/tv`.
-  Routes à nous : `/tizentube/getState` (renvoie aussi `node` et `maxHeaderSize`), `/tizentube/userScript.js`, `/tizentube/thumb/:id`.
+  Routes à nous : `/tizentube/getState` (renvoie aussi `node` et `maxHeaderSize`), `/tizentube/userScript.js`, `/tizentube/thumb/:id`,
+  `/tizentube/stats` (compteurs du proxy : requêtes actives, erreurs/timeouts amont, abandons, 30 dernières erreurs).
 - `mods/` : l'userscript (adblock, réglages, etc.). Le gros hook est `JSON.parse` dans `mods/features/adblock.js`.
 
 ## Déboguer depuis le PC (le service n'écoute qu'en localhost)
@@ -51,7 +52,8 @@ App id : `xvvl3S1TT1.TizenTubeStandalone`, service : `xvvl3S1TT1.StandaloneServi
 ```bash
 sdb -s 192.168.1.13:26101 forward tcp:18100 tcp:8100
 curl http://127.0.0.1:18100/tizentube/getState     # le service tourne ? quelle version de Node ?
-curl http://127.0.0.1:18100/tv                     # en cas d'erreur 500, le message donne la vraie cause
+curl http://127.0.0.1:18100/tv                     # en cas d'erreur 502/504, le message donne la vraie cause
+curl http://127.0.0.1:18100/tizentube/stats        # après un blocage du lecteur : erreurs/timeouts vidéo récents
 tizen.bat run -p xvvl3S1TT1.StandaloneService -s <TV>   # lancer le service à la main
 ```
 
@@ -71,9 +73,17 @@ Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192
    Si un jour YouTube ajoute un autre gros en-tête : l'ajouter à `DROPPED` dans ce fichier.
 5. **Miniatures pixellisées** : `enableHqThumbnails` passé à `true` par défaut (`mods/config.js`). `hqifyDeep()` (adblock.js) parcourt toute réponse JSON et remplace chaque liste de miniatures `i.ytimg.com/vi/<id>/(default|mq|hq|sd|hq720|maxres)` par `http://localhost:8100/tizentube/thumb/<id>`. Le service sert la plus grande image existante : `maxresdefault` → `hq720` → `sddefault` → `hqdefault`. Shorts (`oar*`), directs (`_live`) et avatars ne sont pas touchés.
    Si une TV garde des miniatures floues : le réglage « miniatures HD » a pu être enregistré à `false` dans son localStorage → le réactiver dans les paramètres de TizenTube.
+6. **Lecteur figé (moulinette) au bout d'un temps variable, sur les 2 TV** : toute la vidéo passe par le proxy (`/cors-bypass/https://…googlevideo.com/…`).
+   L'ancien proxy (node-fetch + `pipe`) n'avait aucun timeout vers googlevideo, laissait la réponse ouverte si la connexion amont
+   coupait en plein segment (`pipe` ne propage pas l'erreur) et continuait à télécharger les requêtes abandonnées par le lecteur.
+   Un segment bloqué = lecteur qui attend indéfiniment. Proxy réécrit avec `http(s).request` (`standalone/service/index.js`) :
+   timeout d'inactivité 15 s sur googlevideo (120 s ailleurs), erreur amont → connexion du navigateur coupée (le lecteur réessaie),
+   abandon côté navigateur → requête amont annulée, redirections googlevideo gardées dans le proxy, `server.timeout = 0` et
+   keep-alive 5 min (Node 12 fermait les sockets inactifs pendant que le navigateur les réutilisait).
+   Si ça se reproduit : `curl …/tizentube/stats` juste après pour voir ce qui a échoué.
+7. **Icône** : bouton play rouge façon YouTube, générée par `tools/make-icons.ps1` (`standalone/icon.png` 1024², `icon_16b9.png` 1920×1080).
 
 ## À faire / pistes
 
-- La TV de la **chambre** tourne encore sur l'ancien build (sans les points 3 à 5) : la réinstaller avec `node tools/build.mjs --install` (elle doit être allumée, en mode dev, IP hôte 192.168.1.29).
 - Variante Cobalt (recommandée par upstream pour Tizen ≥ 6) jamais essayée : la variante « Old » marche sur le Salon.
 - Les certificats Samsung expirent (celui du Salon : 11/11/2027) → à refaire avant.
