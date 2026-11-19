@@ -49,9 +49,6 @@ export default function () {
                         headers: new Headers(input.headers),
                         mode: input.mode,
                         credentials: input.credentials,
-                        // Keep the player's AbortSignal: without it the player cannot cancel a
-                        // video request it gave up on, and its retry logic gets stuck.
-                        signal: input.signal,
                     };
 
                     // Chromium on Tizen 3-5.5 has no Request.prototype.body, so input.body is
@@ -68,9 +65,7 @@ export default function () {
                     return originalFetch(targetUrl, modifiedOptions);
                 }
 
-                // Rebuild the request on the proxy URL keeping its method, headers and signal
-                // (passing only targetUrl dropped all of them).
-                return originalFetch.call(this, new Request(targetUrl, input), init);
+                input = new Request(targetUrl, input);
             }
 
             return originalFetch.apply(this, [targetUrl, init]);

@@ -81,15 +81,6 @@ Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192
    abandon côté navigateur → requête amont annulée, redirections googlevideo gardées dans le proxy, `server.timeout = 0` et
    keep-alive 5 min (Node 12 fermait les sockets inactifs pendant que le navigateur les réutilisait).
    Si ça se reproduit : `curl …/tizentube/stats` juste après pour voir ce qui a échoué.
-   → **Insuffisant** : le proxy ne montrait aucune erreur pendant les blocages (voir 8).
-8. **Lecteur figé, vraie cause probable = pubs « cousues » dans le flux** (SSDAI / SABR, présent dans `tv-player-ias.js`) :
-   le serveur insère la pub dans le média et attend que le lecteur joue la coupure pub ; l'adblock vidait `adPlacements`/`adSlots`,
-   donc le lecteur attendait indéfiniment (début de vidéo = pré-roll, milieu = mid-roll, vidéo sans pub = OK). Désormais
-   `adblock.js` garde les métadonnées pub quand `daiConfig.enableServerStitchedDai` ou `serverAbrStreamingUrl` est présent, et
-   `mods/features/adSkipper.js` passe la pub (muet, vitesse ×16, bouton « Passer », saut à la fin) tant que le lecteur a la classe
-   `ad-showing`/`ad-interrupting`. Aussi : le hook `fetch` (`standaloneUserscript.js`) garde le `signal` d'annulation et les options des `Request`.
-   Diagnostic : `mods/features/playbackDiagnostics.js` envoie les événements `<video>`/pubs au service →
-   `curl …/tizentube/dbg/logs` (lecteur, `ads:kept`, `ad:start/end`) et `curl …/tizentube/dbg/video` (400 dernières requêtes googlevideo).
 7. **Icône** : bouton play rouge façon YouTube, générée par `tools/make-icons.ps1` (`standalone/icon.png` 1024², `icon_16b9.png` 1920×1080).
 
 ## À faire / pistes
