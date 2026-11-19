@@ -104,6 +104,22 @@ function noteError(kind, url, err) {
 }
 app.get('/tizentube/stats', (req, res) => res.json(stats));
 
+// Diagnostics: last video requests through the proxy, and player events sent by the userscript.
+const videoLog = [];
+const clientLog = [];
+function pushRing(ring, item, max) { ring.push(item); if (ring.length > max) ring.splice(0, ring.length - max); }
+app.get('/tizentube/dbg/video', (req, res) => res.json(videoLog));
+app.get('/tizentube/dbg/logs', (req, res) => res.json(clientLog));
+app.post('/tizentube/dbg/log', (req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+        const b = Buffer.concat(chunks).toString('utf8');
+        try { JSON.parse(b).forEach(e => pushRing(clientLog, e, 1000)); } catch (e) { pushRing(clientLog, { t: Date.now(), raw: b.slice(0, 500) }, 1000); }
+        res.end();
+    });
+});
+
 function isTextual(contentType) {
     return contentType.indexOf('text/html') !== -1 ||
         contentType.indexOf('application/json') !== -1 ||
@@ -206,6 +222,11 @@ app.all('*', (req, res) => {
     delete headers['keep-alive'];
 
     stats.requests++;
+    const vEntry = isVideo ? { t: Date.now(), m: req.method, u: parsedUrl.path.replace(/^\/videoplayback\?/, '').replace(/(sig|lsig|n|pot|ip|ei)=[^&]*/g, '').slice(0, 260), inBytes: +(req.headers['content-length'] || 0), status: 0, bytes: 0, ms: 0, end: '' } : null;
+    if (vEntry) pushRing(videoLog, vEntry, 400);
+    const vEnd = (how) => { if (vEntry && !vEntry.end) { vEntry.end = how; vEntry.ms = Date.now() - vEntry.t; } };
+    res.on('finish', () => vEnd('ok'));
+    res.on('close', () => vEnd('closed'));
     stats.active++;
     let done = false;
     let upReq = null;
@@ -220,6 +241,7 @@ app.all('*', (req, res) => {
         if (kind === 'timeout') stats.timeouts++;
         else stats.upstreamErrors++;
         noteError(kind, targetUrl, err);
+        vEnd(kind + ':' + (err && (err.code || err.message)));
         console.error('Proxy ' + kind + ' for [' + targetUrl + ']: ' + (err && (err.code || err.message)));
         if (upReq) upReq.abort();
         if (!res.headersSent) {
@@ -298,6 +320,11 @@ app.all('*', (req, res) => {
 
         res.setHeader('Access-Control-Allow-Origin', '*');
 
+        if (vEntry) {
+            vEntry.status = upRes.statusCode;
+            vEntry.ctype = contentType;
+            upRes.on('data', (c) => { vEntry.bytes += c.length; });
+        }
         if (!rewrite) {
             // Not pipe(): it would leave res open on upstream errors; those go through fail().
             upRes.on('data', (chunk) => {
