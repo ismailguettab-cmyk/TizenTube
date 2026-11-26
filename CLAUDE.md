@@ -8,7 +8,7 @@ Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
 
 | | Chambre | Salon |
 |---|---|---|
-| IP sdb | `192.168.1.130:26101` | `192.168.1.13:26101` |
+| IP sdb | `192.168.1.130:26101` | `192.168.1.20:26101` (était .13 avant le 26/11/2026 : l’IP change, rescanner si besoin) |
 | Modèle | UE55TU7025KXXC | QE75QN85AATXXC (2021) |
 | Tizen | 5.5 | 6.0 (armv7) |
 | Node du service | v16.5.0 (en-têtes limités à 16 Ko) | **v12.4.0, en-têtes HTTP limités à 8 Ko** |
@@ -16,7 +16,7 @@ Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
 | Profil de signature | `Chambre` (distributeur Public) | `Salon` (distributeur **Partner**) |
 
 - PC hôte : `192.168.1.29` → c'est l'IP à mettre dans *Developer mode* (Apps → 1 2 3 4 5) sur chaque TV, puis redémarrage long de la TV.
-- Trouver une TV en mode dev : scanner le port 26101 du /24 (une seule TV a répondu, en .13).
+- Trouver une TV en mode dev : scanner le port 26101 du /24 (le Salon a répondu en .13 puis en .20).
 - Si `sdb connect` dit `failed` ou `offline` : IP hôte pas réglée/TV pas redémarrée, ou relancer `sdb kill-server`.
 
 ## Outils (Windows)
@@ -31,7 +31,7 @@ Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
 
 ```bash
 node tools/build.mjs --install                                      # Chambre (défaut)
-PROFILE=Salon TV=192.168.1.13:26101 node tools/build.mjs --install  # Salon
+PROFILE=Salon TV=192.168.1.20:26101 node tools/build.mjs --install  # Salon
 ```
 
 `tools/build.mjs` : rollup de `mods/` → `dist/userScript.js`, embarqué comme chaîne dans
@@ -50,7 +50,7 @@ App id : `xvvl3S1TT1.TizenTubeStandalone`, service : `xvvl3S1TT1.StandaloneServi
 ## Déboguer depuis le PC (le service n'écoute qu'en localhost)
 
 ```bash
-sdb -s 192.168.1.13:26101 forward tcp:18100 tcp:8100
+sdb -s 192.168.1.20:26101 forward tcp:18100 tcp:8100
 curl http://127.0.0.1:18100/tizentube/getState     # le service tourne ? quelle version de Node ?
 curl http://127.0.0.1:18100/tv                     # en cas d'erreur 502/504, le message donne la vraie cause
 curl http://127.0.0.1:18100/tizentube/stats        # après un blocage du lecteur : erreurs/timeouts vidéo récents
@@ -81,6 +81,29 @@ Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192
    abandon côté navigateur → requête amont annulée, redirections googlevideo gardées dans le proxy, `server.timeout = 0` et
    keep-alive 5 min (Node 12 fermait les sockets inactifs pendant que le navigateur les réutilisait).
    Si ça se reproduit : `curl …/tizentube/stats` juste après pour voir ce qui a échoué.
+   → **Insuffisant** : le proxy ne montrait aucune erreur pendant les blocages (voir 8).
+8. **Lecteur figé, vraie cause probable = pubs « cousues » dans le flux** (SSDAI / SABR, présent dans `tv-player-ias.js`) :
+   le serveur insère la pub dans le média et attend que le lecteur joue la coupure pub ; l'adblock vidait `adPlacements`/`adSlots`,
+   donc le lecteur attendait indéfiniment (début de vidéo = pré-roll, milieu = mid-roll, vidéo sans pub = OK). Désormais
+   `adblock.js` garde les métadonnées pub quand `daiConfig.enableServerStitchedDai` ou `serverAbrStreamingUrl` est présent, et
+   `mods/features/adSkipper.js` passe la pub (muet, vitesse ×16, bouton « Passer », saut à la fin) tant que le lecteur a la classe
+   `ad-showing`/`ad-interrupting`. Aussi : le hook `fetch` (`standaloneUserscript.js`) garde le `signal` d'annulation et les options des `Request`.
+   Diagnostic : `mods/features/playbackDiagnostics.js` envoie les événements `<video>`/pubs au service →
+   `curl …/tizentube/dbg/logs` (lecteur, `ads:kept`, `ad:start/end`) et `curl …/tizentube/dbg/video` (400 dernières requêtes googlevideo).
+9. **Vidéos 4K qui ne se lancent pas / image figée sur le Salon** (26/11/2026). Deux causes, toutes deux dans le décodage AV1 du QN85A :
+   - **AV1 4K** : la 1re vidéo AV1 4K d'une session se lit, les suivantes restent bloquées (lecteur à 0 s en `readyState` 1,
+     ou son qui avance sur une image figée ; `webkitVideoDecodedByteCount` ne bouge plus après ~1 Mo). Recharger la page « répare »
+     pour une seule vidéo. Indiquer `width=3840; height=2160` à `addSourceBuffer` n'y change rien. Le **VP9 4K se décode à chaque fois**.
+   - **HDR** : la TV répond « oui » à `isTypeSupported` pour l'AV1/VP9 10 bits PQ/HLG, mais l'itag 701 (AV1 4K60 HDR) ne sort aucune image.
+   - Piège : le lecteur YouTube ne garde qu'**une famille de codec** (AV1 dès que la TV dit le gérer) ; si l'AV1 d'une vidéo n'existe
+     qu'en HDR, refuser le HDR seul le fait tomber en 360p (itag 18) au lieu du VP9 4K SDR (313/315) pourtant fourni par le serveur.
+   → `mods/features/blockHdr.js` : `isTypeSupported`/`canPlayType` refusent AV1 et HDR, et `stripHdrFormats()` (appelée dans le hook
+   `JSON.parse` d'adblock.js) retire ces formats de `streamingData.adaptiveFormats`. Réglages `disableAv1` / `disableHdr` (défaut `true`,
+   dans `mods/config.js`, pas d'UI). Résultat : VP9 4K SDR partout.
+   Mesurer le décodage : le compteur d'images (`getVideoPlaybackQuality`) reste à 1 en VP9 sur cette TV, c'est normal ;
+   `webkitVideoDecodedByteCount` avance, mais par paliers d'environ 40 s. Les captures canvas de la vidéo sont noires (plan matériel).
+   Diagnostic : `dbg/logs` contient maintenant `ms:isTypeSupported`, `ms:addSourceBuffer` et, dans chaque `video:tick`, `info`
+   (codec/itag, résolution, qualité, id vidéo).
 7. **Icône** : bouton play rouge façon YouTube, générée par `tools/make-icons.ps1` (`standalone/icon.png` 1024², `icon_16b9.png` 1920×1080).
 
 ## À faire / pistes

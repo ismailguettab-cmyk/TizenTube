@@ -5,6 +5,8 @@ import { timelyAction, longPressData, MenuServiceItemRenderer, ShelfRenderer, Ti
 import { findFeedbackToken } from '../utils/innerTubeCalls.js';
 import { PatchSettings } from '../ui/customYTSettings.js';
 import { t } from 'i18next';
+import { dlog } from './playbackDiagnostics.js';
+import { stripHdrFormats } from './blockHdr.js';
 
 /**
  * This is a minimal reimplementation of the following uBlock Origin rule:
@@ -27,23 +29,36 @@ JSON.parse = function () {
       console.log(r.playbackContext.contentPlaybackContext);
     }
 
-    if (r.adPlacements && adBlockEnabled) {
+    // Ads stitched into the video stream (SSDAI) or delivered over SABR streaming: the server
+    // puts the ad inside the media it sends and waits for the player to play the ad break.
+    // Deleting the ad metadata then leaves the player waiting forever (endless spinner, at the
+    // start or in the middle of a video, depending on where the ad break is). For those we keep
+    // the metadata and fast-forward the ad instead (adSkipper.js).
+    const stitchedAds = !!(r?.playerConfig?.daiConfig?.enableServerStitchedDai ||
+      r?.streamingData?.serverAbrStreamingUrl);
+    if (stitchedAds && (r.adPlacements || r.adSlots)) {
+      dlog('ads:kept', { ssdai: !!r?.playerConfig?.daiConfig?.enableServerStitchedDai, sabr: !!r?.streamingData?.serverAbrStreamingUrl, placements: (r.adPlacements || []).length, slots: (r.adSlots || []).length });
+    }
+
+    if (r.adPlacements && adBlockEnabled && !stitchedAds) {
       r.adPlacements = [];
     }
 
     // Also set playerAds to false, just incase.
-    if (r.playerAds && adBlockEnabled) {
+    if (r.playerAds && adBlockEnabled && !stitchedAds) {
       r.playerAds = false;
     }
 
     // Also set adSlots to an empty array, emptying only the adPlacements won't work.
-    if (r.adSlots && adBlockEnabled) {
+    if (r.adSlots && adBlockEnabled && !stitchedAds) {
       r.adSlots = [];
     }
 
     if (r.paidContentOverlay && !configRead('enablePaidPromotionOverlay')) {
       r.paidContentOverlay = null;
     }
+
+    if (stripHdrFormats(r)) dlog('hdr:stripped', { left: r.streamingData.adaptiveFormats.length });
 
     if (r?.streamingData?.adaptiveFormats && configRead('preferredVideoCodec') !== 'any') {
       const preferredCodec = configRead('preferredVideoCodec');
