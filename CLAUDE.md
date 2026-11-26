@@ -18,6 +18,7 @@ Ce fichier sert à ne pas tout redécouvrir : lis-le avant de fouiller le code.
 - PC hôte : `192.168.1.29` → c'est l'IP à mettre dans *Developer mode* (Apps → 1 2 3 4 5) sur chaque TV, puis redémarrage long de la TV.
 - Trouver une TV en mode dev : scanner le port 26101 du /24 (le Salon a répondu en .13 puis en .20).
 - Si `sdb connect` dit `failed` ou `offline` : IP hôte pas réglée/TV pas redémarrée, ou relancer `sdb kill-server`.
+- `tizen install` → `download failed[116]` (refus en ~50 ms) = **stockage de la TV plein**, pas un problème de signature. Vu sur la Chambre le 26/11/2026 : libérer de la place (Paramètres → Assistance → Entretien de l'appareil → Gérer le stockage, ~70 Mo suffisent), redémarrer la TV, réinstaller. Si on désinstalle TizenTube pour faire de la place, le compte YouTube et les réglages TizenTube de cette TV sont perdus.
 
 ## Outils (Windows)
 
