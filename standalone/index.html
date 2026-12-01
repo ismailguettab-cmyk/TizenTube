@@ -76,6 +76,12 @@
             fetch('http://localhost:8100/tizentube/getState')
                 .then(r => r.json())
                 .then(res => {
+                    // Playback watchdog asked for a real restart (history.back() brought us here):
+                    // exit; the service relaunches the app once this process is gone.
+                    if (res.relaunchPending) {
+                        tizen.application.getCurrentApplication().exit();
+                        return;
+                    }
                     if (res.canConnectToDaemon && !res.isConnecting) {
                         fetch(`http://localhost:8100/tizentube/debugger${args ? `?${args}` : ''}`);
                         tizen.application.getCurrentApplication().exit();

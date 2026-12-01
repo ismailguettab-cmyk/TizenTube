@@ -102,6 +102,18 @@ function playerInfo() {
 }
 window.__ttPlayerInfo = playerInfo;
 
+// TV standby / app sent to background: the 4K failures of 01/12/2026 all came right after one.
+['visibilitychange', 'webkitvisibilitychange'].forEach(ev => document.addEventListener(ev, () =>
+    dlog('page:' + ev, { hidden: document.hidden, state: document.visibilityState, videos: document.querySelectorAll('video').length })));
+window.addEventListener('pageshow', (e) => dlog('page:pageshow', { persisted: e.persisted }));
+window.addEventListener('pagehide', () => dlog('page:pagehide', {}));
+(function () {
+    const o = { href: location.href.slice(0, 120), ref: document.referrer.slice(0, 120), tizen: typeof window.tizen, webapis: typeof window.webapis };
+    try { o.app = window.tizen && tizen.application && tizen.application.getCurrentApplication().appInfo.id; } catch (e) { o.appErr = String(e && e.message || e).slice(0, 120); }
+    dlog('page:load', o);
+})();
+
+
 
 window.addEventListener('error',(e) => dlog('window:error', { msg: e.message, src: e.filename, line: e.lineno }));
 
@@ -111,6 +123,6 @@ setInterval(() => {
     // Heartbeat while a video is supposed to play: shows a frozen currentTime.
     for (let i = 0; i < vids.length; i++) {
         const v = vids[i];
-        if (v.src && !v.paused) { const s = videoState(v); s.info = playerInfo(); dlog('video:tick', s); }
+        if (v.src && !v.paused) { const s = videoState(v); s.info = playerInfo(); s.nvid = vids.length; dlog('video:tick', s); }
     }
 }, 5000);

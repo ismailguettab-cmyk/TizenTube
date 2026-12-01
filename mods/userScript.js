@@ -4,6 +4,7 @@ if (window.location.hostname === 'localhost') {
 }
 import "./features/blockHdr.js";
 import "./features/playbackDiagnostics.js";
+import "./features/playbackWatchdog.js";
 import "./features/userAgentSpoofing.js";
 import "whatwg-fetch";
 import "core-js/proposals/object-getownpropertydescriptors";

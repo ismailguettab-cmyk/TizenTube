@@ -29,7 +29,7 @@ app.use((req, res, next) => {
 
 app.get('/tizentube/getState', (req, res) => {
     injector.canConnectToDaemon().then(r => {
-        res.json(Object.assign({ node: process.version, maxHeaderSize: require('http').maxHeaderSize }, r));
+        res.json(Object.assign({ node: process.version, maxHeaderSize: require('http').maxHeaderSize, relaunchPending: !!relaunch }, r));
     });
 });
 
@@ -61,6 +61,30 @@ app.get('/tizentube/thumb/:id', (req, res) => {
             .catch(() => tryNext(i + 1));
     };
     tryNext(0);
+});
+
+// Playback watchdog (mods/features/playbackWatchdog.js): after a TV standby the app's video
+// decoder can stay broken until the app PROCESS restarts (a page reload is not enough).
+// The page posts here, goes back to index.html, which exits when relaunchPending is set;
+// we then relaunch the app with the video to resume (same appControl data as a DIAL launch).
+let relaunch = null;
+app.post('/tizentube/relaunch', (req, res) => {
+    const args = (req.originalUrl.split('?')[1] || '');
+    if (relaunch) return res.end('pending');
+    relaunch = { args, at: Date.now() };
+    const packageId = tizen.application.getAppInfo().packageId;
+    const appId = `${packageId}.TizenTubeStandalone`;
+    const interval = setInterval(() => {
+        if (Date.now() - relaunch.at > 30000) { clearInterval(interval); relaunch = null; return; }
+        tizen.application.getAppsContext((ctx) => {
+            if (ctx.find(a => a.appId === appId)) return;
+            clearInterval(interval);
+            const a = relaunch.args; relaunch = null;
+            tizen.application.launchAppControl(new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', null, null, null,
+                [new tizen.ApplicationControlData('module', [JSON.stringify({ moduleName: '@foxreis/tizentube', moduleType: 'npm', args: a })])]), appId);
+        });
+    }, 300);
+    res.end('ok');
 });
 
 app.get('/tizentube/debugger', (req, res) => {
