@@ -55,7 +55,7 @@ const defaultConfig = {
   speedSettingsIncrement: 0.25,
   videoPreferredCodec: 'any',
   disableHdr: true,
-  disableAv1: true,
+  blockAv1: false, // AV1 réautorisé le 01/12/2026 (voir CLAUDE.md, correctif 10)
   launchToOnStartup: null,
   reloadHomeOnStartup: true,
   disabledSidebarContents: [],

@@ -6,7 +6,7 @@ import { findFeedbackToken } from '../utils/innerTubeCalls.js';
 import { PatchSettings } from '../ui/customYTSettings.js';
 import { t } from 'i18next';
 import { dlog } from './playbackDiagnostics.js';
-import { stripHdrFormats } from './blockHdr.js';
+import './blockHdr.js';
 
 /**
  * This is a minimal reimplementation of the following uBlock Origin rule:
@@ -58,7 +58,8 @@ JSON.parse = function () {
       r.paidContentOverlay = null;
     }
 
-    if (stripHdrFormats(r)) dlog('hdr:stripped', { left: r.streamingData.adaptiveFormats.length });
+    // stripHdrFormats(r) désactivé (01/12/2026) : retirer des formats de la liste SABR bloquait le lecteur
+    // (plus de requêtes média, barre/qualité/vitesse inactives). Refuser l'AV1/HDR dans isTypeSupported suffit.
 
     if (r?.streamingData?.adaptiveFormats && configRead('preferredVideoCodec') !== 'any') {
       const preferredCodec = configRead('preferredVideoCodec');

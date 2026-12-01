@@ -56,7 +56,7 @@ function blocked() {
 // à 0 s). Le VP9 4K, lui, se décode à chaque fois. On annonce donc l'AV1 comme non supporté :
 // le lecteur YouTube choisit alors la famille VP9 (4K SDR comprise).
 function av1Blocked() {
-    try { return configRead('disableAv1') !== false; } catch (e) { return true; }
+    try { return configRead('blockAv1') === true; } catch (e) { return true; }
 }
 function isAv1Type(type) {
     return typeof type === 'string' && /codecs="?[^"]*\bav01\b/i.test(type);

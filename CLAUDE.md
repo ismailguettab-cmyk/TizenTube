@@ -112,7 +112,9 @@ Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192
    au service, puis `history.back()` vers `index.html` qui voit `relaunchPending` dans `getState` et quitte l'app ; le service relance
    l'app avec `v`/`t` (comme un lancement DIAL). Au plus une relance toutes les 3 min. Journal : `watchdog:stuck` / `watchdog:relaunch`,
    et `page:visibilitychange`/`page:load` pour corréler avec la veille. **Pas encore vu en action sur un vrai blocage.**
-   La 9 (AV1 désactivé) reste utile, mais une partie des blocages AV1 attribués à l'AV1 venaient sans doute de ce problème de veille.
+   **Révision de la 9 (01/12/2026)** : l'AV1 est réautorisé (`blockAv1: false`), ses blocages venaient de la veille. Seul le HDR reste
+   refusé dans `isTypeSupported`. `stripHdrFormats()` n'est plus appelée : retirer des formats de la liste SABR cassait la barre du
+   lecteur (avance, qualité, vitesse inactives) ; et refuser l'AV1 sans le retirer faisait tomber toutes les vidéos en 360p (itag 18).
 7. **Icône** : bouton play rouge façon YouTube, générée par `tools/make-icons.ps1` (`standalone/icon.png` 1024², `icon_16b9.png` 1920×1080).
 
 ## À faire / pistes
