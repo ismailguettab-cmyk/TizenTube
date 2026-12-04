@@ -2,6 +2,7 @@ import sha256 from '../tiny-sha256.js';
 import { configRead } from '../config.js';
 import { showToast } from '../ui/ytUI.js';
 import { t } from 'i18next';
+import { seekVideo } from '../utils/seek.js';
 
 // Copied from https://github.com/ajayyy/SponsorBlock/blob/da1a535de784540ee10166a75a3eb8537073838c/src/config.ts#L113-L134
 const barTypes = {
@@ -337,9 +338,8 @@ class SponsorBlockHandler {
         if (configRead('enableSponsorBlockToasts')) {
           showToast('SponsorBlock', t('sponsorblock.toasts.skipping', { segment: skipName }));
         }
-        if (this.video.duration - end < 1) {
-          this.video.currentTime = end - 1;
-        } else this.video.currentTime = end;
+        // Through the player: a direct currentTime seek past the buffer hangs SABR playback.
+        seekVideo(this.video.duration - end < 1 ? end - 1 : end);
         this.scheduleSkip();
       }
     }, (start - this.video.currentTime) * 1000);

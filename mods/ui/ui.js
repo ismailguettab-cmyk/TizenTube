@@ -9,6 +9,7 @@ import resolveCommand, { patchResolveCommand } from '../resolveCommand.js';
 import { pipToFullscreen } from '../features/pictureInPicture.js';
 import getCommandExecutor from './customCommandExecution.js';
 import { t } from 'i18next';
+import { seekVideo } from '../utils/seek.js';
 
 // It just works, okay?
 const interval = setInterval(() => {
@@ -156,7 +157,7 @@ function execute_once_dom_loaded() {
     if (evt.keyCode in keys) {
       const percentage = keys[evt.keyCode] * 10;
       const video = document.querySelector('video');
-      video.currentTime = (percentage / 100) * video.duration;
+      seekVideo((percentage / 100) * video.duration);
     }
 
     const container = document.getElementById('container');

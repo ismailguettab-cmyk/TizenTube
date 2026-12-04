@@ -115,6 +115,13 @@ Simuler la limite de la TV du salon en local : `node --max-http-header-size=8192
    **Révision de la 9 (01/12/2026)** : l'AV1 est réautorisé (`blockAv1: false`), ses blocages venaient de la veille. Seul le HDR reste
    refusé dans `isTypeSupported`. `stripHdrFormats()` n'est plus appelée : retirer des formats de la liste SABR cassait la barre du
    lecteur (avance, qualité, vitesse inactives) ; et refuser l'AV1 sans le retirer faisait tomber toutes les vidéos en 360p (itag 18).
+11. **Vidéo figée (moulinette, fond noir) juste après un saut SponsorBlock** (Salon, 04/12/2026, Sir Gibsy `tRzbQmrrJcc`, sponsor 251→342 s) :
+   SponsorBlock écrivait `video.currentTime` directement. Avec SABR, c'est le lecteur YouTube qui choisit quoi télécharger : il n'apprend
+   jamais le saut, donc un saut hors du tampon (tampon [0, 263], saut à 342) attend indéfiniment (`seeking`, readyState 1, aucune requête
+   googlevideo pendant 19 min). Le chien de garde ignorait ce cas (`seeking` hors tampon).
+   → `mods/utils/seek.js` : `seekVideo(t)` passe par `.html5-video-player`.`seekTo(t, true)` (repli sur `currentTime`). Utilisé par SponsorBlock,
+   la commande `SKIP` (`resolveCommand.js`) et les touches 0–9 (`ui.js`). Filet : `playbackWatchdog.js` renvoie le saut via le lecteur s'il reste
+   bloqué 10 s hors tampon (`watchdog:seekStuck`). Journal : `seek:player` / `seek:video`. **Règle : ne jamais écrire `video.currentTime` pour sauter.**
 7. **Icône** : bouton play rouge façon YouTube, générée par `tools/make-icons.ps1` (`standalone/icon.png` 1024², `icon_16b9.png` 1920×1080).
 
 ## À faire / pistes

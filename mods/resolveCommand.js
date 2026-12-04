@@ -5,6 +5,7 @@ import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem, showModal, QrCodeRenderer, overlayPanelItemListRenderer, overlayMessageRenderer } from './ui/ytUI.js';
 import checkForUpdates from './features/updater.js';
 import { t } from 'i18next';
+import { seekVideo } from './utils/seek.js';
 import { requestNextAndNavigateChannel, getFeedbackPanelTokens, sendFeedbackToken } from './utils/innerTubeCalls.js';
 import qrcode from 'qrcode-npm';
 import showGuideSettings from './ui/sidebarModification.js';
@@ -210,7 +211,7 @@ function customAction(action, parameters) {
             kE.which = 27;
             document.dispatchEvent(kE);
 
-            document.querySelector('video').currentTime = parameters.time;
+            seekVideo(parameters.time);
             break;
         case 'TT_SETTINGS_SHOW':
             modernUI();

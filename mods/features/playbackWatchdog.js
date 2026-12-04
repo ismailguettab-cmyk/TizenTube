@@ -3,12 +3,17 @@
 // redémarrer le PROCESSUS de l'app, si. Ce chien de garde détecte le blocage et redémarre l'app
 // via le service (/tizentube/relaunch) en reprenant la vidéo au même endroit (v=<id>&t=<s>).
 import { dlog } from './playbackDiagnostics.js';
+import { seekVideo } from '../utils/seek.js';
 
 const STUCK_MS = 15000;          // pas d'image pendant 15 s alors que les données sont là
 const MIN_GAP_MS = 3 * 60000;    // au plus un redémarrage toutes les 3 min (évite une boucle)
 const KEY = 'tt-watchdog-last';
 
 let last = null;
+// A seek outside the buffer that the YouTube player never heard of (direct currentTime write)
+// waits forever: no media gets requested. After 10 s, re-send the same seek through the player.
+const SEEK_STUCK_MS = 10000;
+let seekStuck = null;
 
 function covered(v) {
     const t = v.currentTime;
@@ -37,6 +42,16 @@ function relaunch(v) {
 
 setInterval(() => {
     const v = document.querySelector('video');
+    if (v && v.src && v.seeking && !covered(v)) {
+        const now = Date.now();
+        if (!seekStuck || seekStuck.src !== v.src || Math.abs(seekStuck.ct - v.currentTime) > 0.5) {
+            seekStuck = { src: v.src, ct: v.currentTime, since: now, retried: false };
+        } else if (!seekStuck.retried && now - seekStuck.since > SEEK_STUCK_MS) {
+            seekStuck.retried = true;
+            dlog('watchdog:seekStuck', { ct: v.currentTime, rs: v.readyState });
+            seekVideo(v.currentTime);
+        }
+    } else seekStuck = null;
     if (!v || !v.src || v.paused || v.ended || v.seeking && !covered(v)) { last = null; return; }
     const now = Date.now();
     const f = frames(v);
